@@ -3,6 +3,10 @@ import {ETAPAS,GANHO} from './qualificacao.js';
 import {openLeadFromDeal,openMeetingFromDeal} from './features.js';
 let C,chosen='',opened=null,formBusy=false,editScript=false,search='',onlyToday=false;
 let sessionSeconds=0,timerStart=0,timerHandle=null,isRunning=false,requestId=null,remoteScript='';
+/* Gravação da ligação (28/11/2026): grava a sua voz (microfone) e a do cliente (áudio do computador, quando a ligação
+   é pelo WhatsApp no PC) em estéreo; ao parar, sobe para o armazenamento do JADEM e a função jadem-transcrever devolve
+   a transcrição e um resumo, que entram no registro da ligação. */
+let rec=null,recConsent=false,recInfo=null;
 let via='',phase='qualification',panelTab='Qualificar',draft={},quick='',tags=[],selectedScriptId='',isNewScript=false;
 const esc=v=>C.esc(v??'');
 const data=k=>C.state.data[k]||[];
@@ -128,6 +132,80 @@ function callScriptBox(l){
  (!op?'<p class="dial-tip">Vincule o lead a uma operação para cadastrar scripts.</p>':
  !scripts.length&&!op.call_script?'<p class="dial-tip">Nenhum script cadastrado para esta empresa; exibindo sugestão inicial.</p>':'')+'</section>';
 }
+function recClock(){return rec?clock(Math.floor((Date.now()-rec.inicio)/1000)):''}
+function recControls(){return '<span class="dial-rec-wrap" data-rec-ctrl>'+recInner()+'</span>'}
+function recPaint(){document.querySelectorAll('[data-rec-ctrl]').forEach(x=>{x.innerHTML=recInner()});document.querySelectorAll('[data-rec-box]').forEach(x=>{x.outerHTML=recBlock()})}
+function recInner(){
+ if(typeof MediaRecorder==='undefined'||!navigator.mediaDevices?.getUserMedia)return '';
+ if(rec)return '<button type="button" class="btn rec on sm" data-call="recStop">⏹ Parar gravação <b id="jademRecTime">'+recClock()+'</b></button>'+
+  '<small class="dial-rec-note">'+(rec.cliente?'Gravando você e o cliente.':'Gravando só o microfone: para pegar o cliente, deixe o celular no viva-voz perto do computador.')+'</small>';
+ const st=recInfo?'<small class="dial-rec-note">'+esc(recInfo.status)+'</small>':'';
+ return '<button type="button" class="btn rec sm" data-call="recStart"'+(recInfo&&recInfo.busy?' disabled':'')+'>⏺ '+(recInfo?'Gravar de novo':'Gravar ligação')+'</button>'+
+  '<label class="dial-rec-consent"><input type="checkbox" data-rec-consent '+(recConsent?'checked':'')+'> Avisei o contato que a ligação está sendo gravada</label>'+st;
+}
+function recStatus(t,busy){recInfo=Object.assign(recInfo||{},{status:t,busy:!!busy});recPaint()}
+async function recStart(){
+ if(!recConsent)throw Error('Marque "Avisei o contato que a ligação está sendo gravada" antes de gravar (LGPD).');
+ if(rec)return;
+ const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}).catch(()=>{throw Error('Libere o microfone para gravar.')});
+ let tela=null;
+ if(navigator.mediaDevices.getDisplayMedia){
+  C.toast('Para gravar o cliente: escolha "Tela inteira" e ligue "Compartilhar áudio do sistema" (ou a aba do WhatsApp Web com o áudio da guia).');
+  tela=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true,systemAudio:'include',selfBrowserSurface:'exclude'}).catch(()=>null);
+  if(tela&&!tela.getAudioTracks().length){tela.getTracks().forEach(t=>t.stop());tela=null}
+ }
+ const ctx=new AudioContext(),dest=ctx.createMediaStreamDestination(),mix=ctx.createChannelMerger(2);
+ ctx.createMediaStreamSource(mic).connect(mix,0,0);                     // esquerdo: você
+ if(tela)ctx.createMediaStreamSource(new MediaStream(tela.getAudioTracks())).connect(mix,0,1);   // direito: o cliente
+ else ctx.createMediaStreamSource(mic).connect(mix,0,1);
+ mix.connect(dest);
+ const tipo=['audio/webm;codecs=opus','audio/webm','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t))||'';
+ const mr=new MediaRecorder(dest.stream,Object.assign({audioBitsPerSecond:32000},tipo?{mimeType:tipo}:{}));
+ const pedacos=[];mr.ondataavailable=ev=>{if(ev.data&&ev.data.size)pedacos.push(ev.data)};
+ rec={mr,mic,tela,ctx,pedacos,inicio:Date.now(),cliente:!!tela,lead:opened,tick:setInterval(()=>{const b=document.getElementById('jademRecTime');if(b)b.textContent=recClock();if(rec&&Date.now()-rec.inicio>45*60000)recStop()},1000)};
+ if(tela)tela.getVideoTracks().forEach(t=>t.addEventListener('ended',()=>{if(rec)recStop()}));
+ mr.start(5000);recInfo=null;start();recPaint();
+}
+function recStop(descartar){
+ if(!rec)return Promise.resolve();
+ const r0=rec;rec=null;clearInterval(r0.tick);
+ return new Promise(ok=>{
+  r0.mr.onstop=()=>{
+   [r0.mic,r0.tela].forEach(s=>s&&s.getTracks().forEach(t=>t.stop()));r0.ctx.close().catch(()=>{});
+   if(descartar){recInfo=null;ok();return}
+   const blob=new Blob(r0.pedacos,{type:(r0.mr.mimeType||'audio/webm').split(';')[0]});
+   const ext=/ogg/.test(blob.type)?'ogg':'webm';
+   recInfo={status:'Salvando a gravação…',busy:true,dur:Math.round((Date.now()-r0.inicio)/1000),cliente:r0.cliente};
+   recInfo.pronto=recUpload(new File([blob],'ligacao-'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.'+ext,{type:blob.type}),r0.lead);
+   recPaint();ok();
+  };
+  try{r0.mr.stop()}catch(e){r0.mr.onstop()}
+ });
+}
+async function recUpload(file,leadId){
+ const info=recInfo;
+ try{
+  info.path=await uploadOptionalAudio(file,leadId,true);
+  recStatus('Gravação salva ('+clock(info.dur)+'). Transcrevendo…',true);
+  const {data:t,error}=await C.db.functions.invoke('jadem-transcrever',{body:{path:info.path}});
+  let msg=t&&t.erro;
+  if(error&&!msg){if(error.context&&error.context.status===404)msg='a transcrição ainda não está ligada (falta publicar a função jadem-transcrever no Supabase)';else{try{msg=(await error.context.json()).erro}catch(e){msg=error.message}}}
+  if(msg||!t||!t.ok)throw Error(msg||'a transcrição não respondeu');
+  info.transcricao=t.transcricao;info.resumo=t.resumo||'';
+  const ta=document.querySelector('#callFinishForm textarea[name="notes"]');
+  if(ta&&!ta.value.trim()&&info.resumo)ta.value=info.resumo;
+  if(!draft.notes&&info.resumo)draft.notes=info.resumo;
+  recStatus('Gravação salva e transcrita ('+clock(info.dur)+'). A transcrição entra no registro da ligação.',false);
+ }catch(err){
+  recStatus((info.path?'Gravação salva, mas não transcreveu: ':'Gravação não foi salva: ')+(err.message||err),false);
+ }
+}
+function recBlock(){
+ if(rec)return '<div class="dial-rec-box" data-rec-box><b>⏺ Gravando</b> · a gravação para e é transcrita quando você salvar.</div>';
+ if(!recInfo)return '<div data-rec-box></div>';
+ return '<div class="dial-rec-box" data-rec-box><b>Gravação da ligação</b><p>'+esc(recInfo.status)+'</p>'+
+  (recInfo.transcricao?'<details><summary>Ver transcrição</summary><pre>'+esc(recInfo.transcricao)+'</pre></details>':'')+'</div>';
+}
 function qualificationModal(l){
  const tabs=['Qualificar','Script','Notas','WhatsApp','Tarefa','Reunião'];
  return '<div class="dial-modal-grid dial-live-grid"><div class="dial-modal-left">'+
@@ -135,7 +213,7 @@ function qualificationModal(l){
  '<div><strong>'+esc(l.company_name)+'</strong><span>'+esc(l.contact_name||'Decisor não identificado')+'</span><small>'+esc(client(l)?.name||'Sem operação')+'</small></div></div>'+
  '<div class="dial-session-controls"><a class="btn primary" href="tel:+'+esc(tel(l))+'" data-call="dial">☎ Abrir Vivo Voz Negócio / Discador</a>'+waBtn(l,'wadial','Ligar pelo WhatsApp')+
  '<button type="button" class="btn outline sm" data-call="timer">'+(isRunning?'Pausar cronômetro':'Iniciar cronômetro')+'</button>'+
- '<button type="button" class="btn neutral sm" data-call="reset">Zerar</button>'+(via==='WhatsApp'?'<small class="dial-via">Ligação pelo WhatsApp: toque no ícone de telefone na conversa. O registro entra com a tag WhatsApp.</small>':'')+'</div>'+
+ '<button type="button" class="btn neutral sm" data-call="reset">Zerar</button>'+recControls()+(via==='WhatsApp'?'<small class="dial-via">Ligação pelo WhatsApp: toque no ícone de telefone na conversa. O registro entra com a tag WhatsApp.</small>':'')+'</div>'+
  callScriptBox(l)+'<div class="dial-sidehistory"><h3>Histórico de ligações</h3>'+leadLog(l)+'</div></div>'+
  '<div class="dial-modal-right dial-qualify-col">'+
  '<nav class="dial-calltabs">'+tabs.map(t=>'<button type="button" data-call="tab:'+t+'" class="'+(panelTab===t?'active':'')+'">'+esc(t)+'</button>').join('')+'</nav>'+
@@ -157,7 +235,7 @@ function finishingModal(l){
  field('Notas / o que aconteceu',textField('notes',draft.notes||'', 'Resumo da ligação e detalhes combinados...',4))+
  '<div class="dial-form-two">'+field('Próximo follow-up',input('next_call_at',draft.next_call_at||'','type="datetime-local"'))+
  field('Mover pipeline para', '<select name="pipeline_status">'+pipeline.map(([v,label])=>'<option value="'+escAttr(v)+'" '+(v===(draft.pipeline_status||'')?'selected':'')+'>'+esc(label)+'</option>').join('')+'</select>')+'</div>'+
- '<div class="dial-form-section"><h3>Tarefa (opcional)</h3>'+
+ recBlock()+'<div class="dial-form-section"><h3>Tarefa (opcional)</h3>'+
  field('Descrição',input('task_title',draft.task_title||'','maxlength="300" placeholder="Ex.: Retornar proposta"'))+
  '<div class="dial-form-two">'+field('Prazo',input('task_due_at',draft.task_due_at||'','type="datetime-local"'))+
  field('Prioridade',select('task_priority',['Normal','Alta','Baixa'],draft.task_priority||'Normal'))+'</div></div>'+
@@ -187,12 +265,12 @@ function start(){if(isRunning)return;timerStart=Date.now();isRunning=true;timerH
 function updateTimer(){const t=document.getElementById('jademCallDuration');if(t)t.textContent=clock(seconds());const b=document.querySelector('[data-call="timer"]');if(b)b.textContent=isRunning?'Pausar cronômetro':'Iniciar cronômetro'}
 function open(){
  const l=current();if(!l){C.toast('Não há leads disponíveis para prospecção.');return}
- stop();sessionSeconds=0;via='';requestId=crypto.randomUUID();opened=l.id;editScript=false;remoteScript='';phase='qualification';panelTab='Qualificar';draft={};quick='';tags=[];selectedScriptId='';isNewScript=false;C.render();
+ if(rec)recStop(true);recInfo=null;stop();sessionSeconds=0;via='';requestId=crypto.randomUUID();opened=l.id;editScript=false;remoteScript='';phase='qualification';panelTab='Qualificar';draft={};quick='';tags=[];selectedScriptId='';isNewScript=false;C.render();
  if(!client(l)?.call_script)C.db.rpc('jadem_authorized_call_script',{p_lead_id:l.id}).then(({data,error})=>{
   if(!error&&opened===l.id&&data){remoteScript=data;const target=document.getElementById('dialScriptText');if(target)target.textContent=renderedScript(l)}
  }).catch(console.warn);
 }
-function close(){stop();via='';opened=null;requestId=null;phase='qualification';draft={};tags=[];C.render()}
+function close(){if(rec)recStop(true);recInfo=null;stop();via='';opened=null;requestId=null;phase='qualification';draft={};tags=[];C.render()}
 function next(){const q=leadQueue();let i=q.findIndex(l=>l.id===current()?.id);chosen=q[i+1]?.id||q[0]?.id||'';C.render()}
 async function uploadOptionalAudio(file,leadId,consent){
  if(!file||!file.size)return null;
@@ -224,8 +302,10 @@ async function saveCall(form,mode){
  const answered=!unanswered;
  const level=draft.interest_level||'Não avaliado';
  const interest=answered?(level==='Alto'?'Sim':level==='Médio'?'Talvez':level==='Baixo'?'Não':'Não avaliado'):'Não avaliado';
- const txt=v('notes')||draft.notes||'';
- const summary=txt.trim()||('Resultado registrado: '+display);
+ if(rec)await recStop();
+ if(recInfo&&recInfo.pronto&&recInfo.busy){C.toast('Esperando a transcrição da gravação…');await Promise.race([recInfo.pronto,new Promise(ok=>setTimeout(ok,120000))])}
+ const txt=v('notes')||draft.notes||(recInfo&&recInfo.resumo)||'';
+ const summary=(txt.trim()||('Resultado registrado: '+display))+(recInfo&&recInfo.transcricao?'\n\n— Transcrição da ligação ('+clock(recInfo.dur)+') —\n'+recInfo.transcricao:recInfo&&recInfo.path?'\n\n(Ligação gravada: '+clock(recInfo.dur)+'.)':'');
  const follow=v('next_call_at'),stage=v('pipeline_status'),task=v('task_title'),due=v('task_due_at');
  if(mode==='followup'&&!follow)throw Error('Escolha a data do próximo follow-up.');
  if(mode==='stage'&&!stage)throw Error('Selecione a etapa para mover o pipeline.');
@@ -258,7 +338,7 @@ async function saveCall(form,mode){
  }
  const meeting=display==='Reunião agendada'?{lead_id:l.id,operation_id:l.operation_id,guest_name:draft.decision_maker||l.contact_name||'',guest_email:l.email||'',
   guest_phone:l.phone||'',guest_company:l.company_name||'',title:'Reunião comercial — '+l.company_name}:null;
- stop();opened=null;requestId=null;phase='qualification';draft={};tags=[];quick='';
+ stop();opened=null;requestId=null;phase='qualification';draft={};tags=[];quick='';recInfo=null;
  await C.load();
  chosen=leadQueue().find(x=>x.id!==l.id)?.id||leadQueue()[0]?.id||'';
  C.toast(audioErr?'Ligação salva. Gravação não anexada: '+audioErr:'Ligação finalizada e histórico atualizado.');
@@ -289,6 +369,7 @@ async function onSubmit(e){
  }catch(err){C.toast(err.message||'Erro no registro.');console.warn(err)}
  finally{formBusy=false;if(button)button.disabled=false}
 }
+document.addEventListener('change',e=>{if(e.target.matches&&e.target.matches('[data-rec-consent]'))recConsent=e.target.checked});
 function onClick(e){
  const b=e.target.closest('[data-call]');if(!b)return;
  const action=b.dataset.call;
@@ -311,7 +392,9 @@ function onClick(e){
  else if(action==='cancelScript'){captureDraft();editScript=false;isNewScript=false;C.render()}
  else if(action==='copyScript'){const l=data('leads').find(x=>x.id===opened);if(l&&navigator.clipboard?.writeText){navigator.clipboard.writeText(renderedScript(l)).then(()=>C.toast('Script copiado.')).catch(()=>C.toast('Não foi possível copiar.'))}}
  else if(action.startsWith('tab:')){captureDraft();panelTab=action.slice(4);C.render()}
- else if(action==='finish'){captureDraft();stop();phase='finish';quick='';C.render()}
+ else if(action==='finish'){captureDraft();stop();phase='finish';quick='';C.render();if(rec)recStop()}
+ else if(action==='recStart'){recStart().catch(err=>C.toast(err.message||'Não deu para gravar.'))}
+ else if(action==='recStop'){recStop()}
  else if(action.startsWith('quick:')){
   captureDraft();quick=action.slice(6);
   if(['Caixa postal','Não chama'].includes(quick)){draft.answered='Não';draft.interest_level='Não avaliado'}
