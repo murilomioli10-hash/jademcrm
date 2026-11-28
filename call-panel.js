@@ -22,7 +22,7 @@ function leadQueue(){
  if(search)q=q.filter(l=>[l.company_name,l.contact_name,l.phone].some(x=>String(x||'').toLowerCase().includes(search.toLowerCase())));
  return q.sort((a,b)=>rank(b)-rank(a)||a.company_name.localeCompare(b.company_name,'pt-BR'));
 }
-const current=()=>leadQueue().find(x=>x.id===chosen)||leadQueue()[0]||null;
+const current=()=>{const q=leadQueue();return q.find(x=>x.id===chosen)||(chosen?data('leads').find(x=>x.id===chosen&&canCall(x)):null)||q[0]||null};
 const client=l=>data('clientOperations').find(x=>x.id===l?.operation_id);
 function renderedScript(l){
  const clientOp=client(l),selectedScript=data('callScripts').find(s=>s.id===selectedScriptId&&s.operation_id===l.operation_id);
@@ -301,6 +301,10 @@ function onClick(e){
  else if(action==='reset'){stop();sessionSeconds=0;updateTimer()}
  else if(action==='dial'){if(via){via='';setTimeout(()=>C.render(),0)}start()}
  else if(action==='wadial'){if(via!=='WhatsApp'){captureDraft();via='WhatsApp';setTimeout(()=>C.render(),0)}start()}
+ else if(action.startsWith('walead:')){const id=action.slice(7),l=data('leads').find(x=>x.id===id);
+  if(!l||!canCall(l)){C.toast('Abri só a conversa: este lead não está na sua fila de ligações (fechado, sem interesse ou de outra pessoa), então a ligação não será registrada.');return}
+  if(opened&&opened!==id){C.toast('Finalize o atendimento aberto antes de ligar para outro lead.');e.preventDefault();return}
+  setTimeout(()=>{if(opened!==id){chosen=id;open()}if(opened===id){via='WhatsApp';C.render();start()}},0)}
  else if(action==='beginwa'){setTimeout(()=>{open();if(opened){via='WhatsApp';C.render();start()}},0)}
  else if(action==='script'){captureDraft();editScript=!editScript;C.render()}
  else if(action==='newScript'){captureDraft();selectedScriptId='';isNewScript=true;editScript=true;C.render()}

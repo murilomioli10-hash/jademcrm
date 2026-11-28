@@ -52,6 +52,7 @@ function titleBanner(d){
  '<div class="jadem-hero-head"><div class="jadem-identity"><div class="jadem-avatar">J</div><div><h2>'+esc(name)+'</h2>'+
  '<p>'+esc(d.title)+(contact?' · '+esc(contact):'')+(cnpj?' · CNPJ '+esc(cnpj):'')+'</p></div></div>'+
  '<div class="jadem-hero-actions">'+(phone?'<a class="btn outline sm" data-deal-track="Discador" href="tel:+'+esc(wha(phone))+'">☎ Ligar</a><a class="btn outline sm" target="_blank" rel="noopener noreferrer" data-deal-track="WhatsApp" href="https://wa.me/'+wha(phone)+'">◉ WhatsApp</a>':'')+
+ (l&&l.phone?'<a class="btn wa sm" target="_blank" rel="noopener noreferrer" data-call="walead:'+esc(l.id)+'" href="https://wa.me/'+esc(wha(l.phone))+'">Ligar pelo WhatsApp</a>':'')+
  (l?'<button class="btn outline sm" data-deal-action="open-lead">Gerenciar lead</button>':'')+
  '<button class="jadem-back" data-deal-action="close">← Voltar ao funil</button></div></div></header>';
 }
