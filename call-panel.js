@@ -3,12 +3,14 @@ import {ETAPAS,GANHO} from './qualificacao.js';
 import {openLeadFromDeal,openMeetingFromDeal} from './features.js';
 let C,chosen='',opened=null,formBusy=false,editScript=false,search='',onlyToday=false;
 let sessionSeconds=0,timerStart=0,timerHandle=null,isRunning=false,requestId=null,remoteScript='';
-let phase='qualification',panelTab='Qualificar',draft={},quick='',tags=[],selectedScriptId='',isNewScript=false;
+let via='',phase='qualification',panelTab='Qualificar',draft={},quick='',tags=[],selectedScriptId='',isNewScript=false;
 const esc=v=>C.esc(v??'');
 const data=k=>C.state.data[k]||[];
 const auth=l=>l.owner_id===C.state.user.id||data('assignments').some(a=>a.lead_id===l.id&&String(a.assigned_email||'').toLowerCase()===String(C.state.user.email||'').toLowerCase());
 const phone=l=>String(l.phone||'').replace(/\D/g,'');
 const tel=l=>{const p=phone(l);return p.length===10||p.length===11?'55'+p:p};
+const waLink=l=>'https://wa.me/'+tel(l);
+const waBtn=(l,act,txt)=>'<a class="btn wa" href="'+esc(waLink(l))+'" target="_blank" rel="noopener noreferrer" data-call="'+act+'" title="Abre a conversa no WhatsApp; toque no ícone de telefone para chamar">'+txt+'</a>';
 const when=x=>x?new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(x)):'—';
 const isDue=l=>l.next_call_at&&new Date(l.next_call_at).getTime()<=Date.now();
 // fora da fila: fechados (ganho/perdido), sem interesse, telefone inválido e quem pediu para não ligar
@@ -58,12 +60,12 @@ export function callQueueView(){
  (l?'<section class="card dial-preview"><div class="dial-preview-head"><div><span class="dial-eyebrow">PRÓXIMA LIGAÇÃO</span><h2>'+esc(l.company_name)+'</h2>'+
  '<p>'+esc(l.contact_name||'Decisor não identificado')+'</p><small>'+esc(client(l)?.name||'Sem operação')+'</small></div><div class="dial-score">'+Number(l.score||0)+'</div></div>'+
  '<div class="dial-preview-data">'+[['Telefone',l.phone],['Status',l.status],['Tentativas',l.call_attempts||0],['Último contato',when(l.last_called_at)],['Próximo retorno',when(l.next_call_at)],['Interesse',l.fit||'Não avaliado']].map(x=>'<div><span>'+esc(x[0])+'</span><b>'+esc(x[1])+'</b></div>').join('')+'</div>'+
- '<div class="dial-actions"><button class="btn primary" data-call="begin">☎ Ligar — abrir atendimento</button>'+
+ '<div class="dial-actions"><button class="btn primary" data-call="begin">☎ Ligar — abrir atendimento</button>'+waBtn(l,'beginwa','Ligar pelo WhatsApp')+
  '<button class="btn outline" data-call="lead">Abrir ficha</button><button class="btn outline" data-call="next">Próximo lead →</button></div>'+
  '<div class="dial-preview-script"><h3>Script comercial</h3><p>'+esc(renderedScript(l))+'</p></div>'+
  '<div class="dial-preview-history"><h3>Últimas ligações</h3>'+leadLog(l)+'</div></section>':
  '<div class="card dial-empty"><h2>Sem contatos para ligar</h2><p>Importe leads para iniciar a prospecção.</p></div>')+'</div>'+
- '<div class="notice dial-disclaimer">Ao clicar em Ligar, o painel de atendimento abre. A chamada só começa no aparelho quando você aciona o discador. O tempo é medido por cronômetro manual; o JADEM não detecta nem grava a chamada automaticamente.</div>';
+ '<div class="notice dial-disclaimer">Ao clicar em Ligar, o painel de atendimento abre. A chamada só começa no aparelho quando você aciona o discador. Em "Ligar pelo WhatsApp", a conversa do contato abre no WhatsApp: toque no ícone de telefone para chamar. O tempo é medido por cronômetro manual; o JADEM não detecta nem grava a chamada automaticamente.</div>';
 }
 function tickFields(label,html){return '<label class="dial-field"><span>'+label+'</span>'+html+'</label>'}
 const outcomeChoices=['Sem interesse','Caixa postal','Não atendeu','Número inválido','Retornar depois','Interessado','Reunião agendada','Proposta enviada','Follow-up','Fechado','Perdido','Falei c/ lead','Não chama','Não é momento'];
@@ -99,7 +101,7 @@ function tabContents(l){
  '<p class="dial-tip">Selecione o script no painel à esquerda. O administrador pode cadastrar scripts para esta operação.</p>';
  if(panelTab==='Notas')return '<h3>Notas do contato</h3>'+field('O que aconteceu na chamada?',textField('notes',draft.notes,'Resumo da conversa, objeções e próximos passos...',6));
  if(panelTab==='WhatsApp')return '<h3>WhatsApp</h3><p class="dial-tip">Abra a conversa para enviar uma mensagem autorizada ao contato.</p>'+
- '<a class="btn primary" href="https://wa.me/'+esc(tel(l))+'" target="_blank" rel="noopener noreferrer">Abrir conversa no WhatsApp ↗</a>';
+ '<div class="flexrow"><a class="btn primary" href="'+esc(waLink(l))+'" target="_blank" rel="noopener noreferrer">Abrir conversa no WhatsApp ↗</a>'+waBtn(l,'wadial','Ligar pelo WhatsApp')+'</div>';
  if(panelTab==='Tarefa')return '<h3>Próxima tarefa</h3>'+field('Descrição da tarefa',input('task_title',draft.task_title,'maxlength="300" placeholder="Ex.: enviar apresentação"'))+
  '<div class="dial-form-two">'+field('Prazo',input('task_due_at',draft.task_due_at,'type="datetime-local"'))+
  field('Prioridade',select('task_priority',['Normal','Alta','Baixa'],draft.task_priority||'Normal'))+'</div>';
@@ -131,9 +133,9 @@ function qualificationModal(l){
  return '<div class="dial-modal-grid dial-live-grid"><div class="dial-modal-left">'+
  '<div class="dial-contact"><div class="dial-avatar">'+esc((l.contact_name||l.company_name).slice(0,1).toUpperCase())+'</div>'+
  '<div><strong>'+esc(l.company_name)+'</strong><span>'+esc(l.contact_name||'Decisor não identificado')+'</span><small>'+esc(client(l)?.name||'Sem operação')+'</small></div></div>'+
- '<div class="dial-session-controls"><a class="btn primary" href="tel:+'+esc(tel(l))+'" data-call="dial">☎ Abrir Vivo Voz Negócio / Discador</a>'+
+ '<div class="dial-session-controls"><a class="btn primary" href="tel:+'+esc(tel(l))+'" data-call="dial">☎ Abrir Vivo Voz Negócio / Discador</a>'+waBtn(l,'wadial','Ligar pelo WhatsApp')+
  '<button type="button" class="btn outline sm" data-call="timer">'+(isRunning?'Pausar cronômetro':'Iniciar cronômetro')+'</button>'+
- '<button type="button" class="btn neutral sm" data-call="reset">Zerar</button></div>'+
+ '<button type="button" class="btn neutral sm" data-call="reset">Zerar</button>'+(via==='WhatsApp'?'<small class="dial-via">Ligação pelo WhatsApp: toque no ícone de telefone na conversa. O registro entra com a tag WhatsApp.</small>':'')+'</div>'+
  callScriptBox(l)+'<div class="dial-sidehistory"><h3>Histórico de ligações</h3>'+leadLog(l)+'</div></div>'+
  '<div class="dial-modal-right dial-qualify-col">'+
  '<nav class="dial-calltabs">'+tabs.map(t=>'<button type="button" data-call="tab:'+t+'" class="'+(panelTab===t?'active':'')+'">'+esc(t)+'</button>').join('')+'</nav>'+
@@ -185,12 +187,12 @@ function start(){if(isRunning)return;timerStart=Date.now();isRunning=true;timerH
 function updateTimer(){const t=document.getElementById('jademCallDuration');if(t)t.textContent=clock(seconds());const b=document.querySelector('[data-call="timer"]');if(b)b.textContent=isRunning?'Pausar cronômetro':'Iniciar cronômetro'}
 function open(){
  const l=current();if(!l){C.toast('Não há leads disponíveis para prospecção.');return}
- stop();sessionSeconds=0;requestId=crypto.randomUUID();opened=l.id;editScript=false;remoteScript='';phase='qualification';panelTab='Qualificar';draft={};quick='';tags=[];selectedScriptId='';isNewScript=false;C.render();
+ stop();sessionSeconds=0;via='';requestId=crypto.randomUUID();opened=l.id;editScript=false;remoteScript='';phase='qualification';panelTab='Qualificar';draft={};quick='';tags=[];selectedScriptId='';isNewScript=false;C.render();
  if(!client(l)?.call_script)C.db.rpc('jadem_authorized_call_script',{p_lead_id:l.id}).then(({data,error})=>{
   if(!error&&opened===l.id&&data){remoteScript=data;const target=document.getElementById('dialScriptText');if(target)target.textContent=renderedScript(l)}
  }).catch(console.warn);
 }
-function close(){stop();opened=null;requestId=null;phase='qualification';draft={};tags=[];C.render()}
+function close(){stop();via='';opened=null;requestId=null;phase='qualification';draft={};tags=[];C.render()}
 function next(){const q=leadQueue();let i=q.findIndex(l=>l.id===current()?.id);chosen=q[i+1]?.id||q[0]?.id||'';C.render()}
 async function uploadOptionalAudio(file,leadId,consent){
  if(!file||!file.size)return null;
@@ -245,7 +247,7 @@ async function saveCall(form,mode){
  p_next_call_at:asIso(follow),p_no_contact:blocked,p_decision_maker:draft.decision_maker||l.contact_name||null,
  p_answered:answered,p_interest:interest,p_duration_seconds:seconds(),p_task_title:job||null,
  p_task_due_at:asIso(jobDate),p_task_priority:v('task_priority')||draft.task_priority||'Normal',
- p_display_result:display,p_tags:tags,p_pain:draft.pain||null,
+ p_display_result:display,p_tags:via==='WhatsApp'&&!tags.includes('WhatsApp')?[...tags,'WhatsApp']:tags,p_pain:draft.pain||null,
  p_decision_flag:draft.decision_flag==='Sim'?true:draft.decision_flag==='Não / Influenciador'?false:null,
  p_interest_level:level,p_pipeline_status:stage||null
  };
@@ -297,7 +299,9 @@ function onClick(e){
  else if(action.startsWith('choose:')){chosen=action.slice(7);C.render()}
  else if(action==='timer'){isRunning?stop():start()}
  else if(action==='reset'){stop();sessionSeconds=0;updateTimer()}
- else if(action==='dial')start();
+ else if(action==='dial'){if(via){via='';setTimeout(()=>C.render(),0)}start()}
+ else if(action==='wadial'){if(via!=='WhatsApp'){captureDraft();via='WhatsApp';setTimeout(()=>C.render(),0)}start()}
+ else if(action==='beginwa'){setTimeout(()=>{open();if(opened){via='WhatsApp';C.render();start()}},0)}
  else if(action==='script'){captureDraft();editScript=!editScript;C.render()}
  else if(action==='newScript'){captureDraft();selectedScriptId='';isNewScript=true;editScript=true;C.render()}
  else if(action==='cancelScript'){captureDraft();editScript=false;isNewScript=false;C.render()}
