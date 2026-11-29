@@ -136,7 +136,7 @@ function recClock(){return rec?clock(Math.floor((Date.now()-rec.inicio)/1000)):'
 function recControls(){return '<span class="dial-rec-wrap" data-rec-ctrl>'+recInner()+'</span>'}
 function recPaint(){document.querySelectorAll('[data-rec-ctrl]').forEach(x=>{x.innerHTML=recInner()});document.querySelectorAll('[data-rec-box]').forEach(x=>{x.outerHTML=recBlock()})}
 function recInner(){
- if(typeof MediaRecorder==='undefined'||!navigator.mediaDevices?.getUserMedia)return '';
+ if(typeof MediaRecorder==='undefined'||!navigator.mediaDevices?.getUserMedia||(C.modulo&&!C.modulo('gravacao')&&!rec))return '';
  if(rec)return '<button type="button" class="btn rec on sm" data-call="recStop">⏹ Parar gravação <b id="jademRecTime">'+recClock()+'</b></button>'+
   '<small class="dial-rec-note">'+(rec.cliente?'Gravando você e o cliente.':'Gravando só o microfone: para pegar o cliente, deixe o celular no viva-voz perto do computador.')+'</small>';
  const st=recInfo?'<small class="dial-rec-note">'+esc(recInfo.status)+'</small>':'';

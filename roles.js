@@ -1,5 +1,6 @@
 
 import {paraEmail,usuarioValido,mostrarLogin} from './usuario.js';
+import {MODULOS,MODULO_DA_TELA} from './modulos.js';
 let C,modal=null,windowPeriod='week';
 const periods={day:'Hoje',week:'Semana',month:'Mês'},states=['Agendada','Realizada','Não compareceu','Cancelada'],outcomes=['Pendente','Ganho','Perdido'];
 const val=x=>String(x||'').trim().toLowerCase();
@@ -22,7 +23,28 @@ const VIEWS={SDR:['sdr','leads','calendar','tasks','activities','settings','conn
  CLOSER:['closer','leads','calendar','tasks','activities','settings','deals','callQueue'],
  CLIENTE:['cliente','deals','settings'],
  IA:['dashboard','clientOperations','companies','leads','people','deals','callQueue','tasks','calendar','activities','reports','notifications','settings']};
+/* Venda por módulos (005): a conta em que eu trabalho (a minha, se sou Admin; a do Admin, se sou da equipe)
+   e a licença dela. Sem o 005 rodado (state.licenca vazio), tudo continua liberado como antes. */
+export function contaDona(){
+ if(!C?.state.user)return null;const uid=C.state.user.id;
+ if(roleIdentity()==='GESTAO')return uid;
+ return items('roster').find(x=>x.active&&x.owner_id!==uid&&val(x.member_email)===me())?.owner_id||uid;
+}
+export function licencaConta(){
+ const L=C?.state.licenca;if(!L)return null;const dono=contaDona();
+ if((L.plataformas||[]).includes(dono))return {tudo:true};
+ return (L.contas||{})[dono]||{semLicenca:true};
+}
+export function temModulo(m){
+ const l=licencaConta();if(!l||l.tudo)return true;
+ if(l.semLicenca||!l.ativo||!(l.modulos||[]).includes(m))return false;
+ const r=roleIdentity(),lista=r==='SDR'?l.sdr:r==='CLOSER'?l.closer:null;
+ return !Array.isArray(lista)||lista.includes(m);
+}
+export function contaBloqueada(){const l=licencaConta();return !l||l.tudo?'':l.semLicenca?'sem':!l.ativo?(l.suspensa?'suspensa':'vencida'):''}
 export function roleCanView(v){
+ if(v==='plataforma')return !!C?.state.licenca?.plataforma;
+ const mod=MODULO_DA_TELA[v];if(mod&&!temModulo(mod))return false;
  const r=roleIdentity();if(r==='GESTAO')return v!=='cliente';
  return (VIEWS[r]||VIEWS.SDR).includes(v);
 }
@@ -82,14 +104,31 @@ export function clientView(){
 }
 const opName=id=>items('clientOperations').find(o=>o.id===id)?.name||'—';
 // cartão de Usuários nas Configurações (só o Admin)
+const tiposLiberados=()=>['SDR','CLOSER','CLIENTE','IA'].filter(t=>t==='CLIENTE'?temModulo('operacoes'):t==='IA'?temModulo('ia'):true);
+const vagas=t=>{const l=licencaConta();return l&&!l.tudo?(t==='SDR'?l.limite_sdr:t==='CLOSER'?l.limite_closer:null):null};
+const ativosDo=t=>items('roster').filter(x=>x.owner_id===C.state.user.id&&x.role===t&&x.active&&val(x.member_email)!==me()).length;
+const vagaTxt=t=>{const v=vagas(t);return v==null?String(ativosDo(t)):ativosDo(t)+' de '+v};
 export function usersCard(){
  if(roleIdentity()!=='GESTAO')return '';
  const uid=C.state.user.id,people=items('roster').filter(x=>x.owner_id===uid&&val(x.member_email)!==me());
- const tipos=['SDR','CLOSER','CLIENTE','IA'];
+ const tipos=tiposLiberados();
  return '<div class="card" style="margin-top:18px"><div class="sectionhead"><h2>Usuários e acessos</h2><div class="flexrow"><button class="btn outline sm" data-role="team">'+C.ic('users')+' Equipe e distribuição</button><button class="btn primary sm" data-role="new">'+C.ic('plus')+' Adicionar usuário</button></div></div>'
- +'<div class="cardbody"><div class="grid4" style="margin-bottom:8px">'+tipos.map(t=>'<div><strong style="font-size:12px;color:#27384e">'+E(ROLE_LABEL[t])+' · '+people.filter(x=>x.role===t&&x.active).length+'</strong><p class="note" style="margin:6px 0 0">'+E(ROLE_INFO[t])+'</p></div>').join('')+'</div>'
+ +'<div class="cardbody"><div class="grid4" style="margin-bottom:8px">'+tipos.map(t=>'<div><strong style="font-size:12px;color:#27384e">'+E(ROLE_LABEL[t])+' · '+vagaTxt(t)+'</strong><p class="note" style="margin:6px 0 0">'+E(ROLE_INFO[t])+'</p></div>').join('')+'</div>'
  +(people.length?'<div class="tablewrap"><table class="datatable"><thead><tr><th>Nome</th><th>E-mail</th><th>Tipo</th><th>Operação</th><th>Ativo</th></tr></thead><tbody>'+people.map(r=>'<tr><td>'+E(r.display_name||'—')+'</td><td>'+E(mostrarLogin(r.member_email))+'</td><td>'+C.badge(ROLE_LABEL[r.role]||r.role)+'</td><td>'+E(r.role==='CLIENTE'?opName(r.operation_id):'—')+'</td><td><div class="flexrow"><button class="btn outline sm" data-role="toggle:'+r.id+'">'+(r.active?'Sim · Desativar':'Não · Ativar')+'</button><button class="btn outline sm" data-role="senha:'+r.id+'">Nova senha</button></div></td></tr>').join('')+'</tbody></table></div>':'<div class="feature-empty">Nenhum usuário adicionado ainda.</div>')
  +'<p class="note" style="margin-top:12px">Ao adicionar, o JADEM cria a conta com uma senha temporária e mostra a senha para você enviar à pessoa. No primeiro acesso ela troca por uma senha dela. Se a pessoa já tinha conta, ela só é adicionada e continua com a senha dela.</p></div></div>';
+}
+export function planoCard(){
+ if(roleIdentity()!=='GESTAO')return '';const l=licencaConta();if(!l||l.tudo||l.semLicenca)return '';
+ const tem=MODULOS.filter(m=>(l.modulos||[]).includes(m.id)),falta=MODULOS.filter(m=>!(l.modulos||[]).includes(m.id));
+ const chips=(ms,cls)=>ms.map(m=>'<span class="plan-chip '+cls+'" title="'+E(m.desc)+'">'+E(m.nome)+'</span>').join('');
+ const escolha=(papel,campo,atual)=>{const ms=tem.filter(m=>m.equipe.includes(papel));if(!ms.length)return '';
+  return '<div class="plan-team"><strong>'+E(ROLE_LABEL[papel])+' vê</strong>'+ms.map(m=>'<label class="squared-input"><input type="checkbox" name="'+campo+'" value="'+m.id+'" '+(!Array.isArray(atual)||atual.includes(m.id)?'checked':'')+'> '+E(m.nome)+'</label>').join('')+'</div>'};
+ const times=escolha('SDR','sdr',l.sdr)+escolha('CLOSER','closer',l.closer);
+ return '<div class="card" style="margin-top:18px"><div class="sectionhead"><h2>Seu plano JADEM</h2>'+(l.validade?'<span>Válido até '+E(new Date(l.validade+'T12:00:00').toLocaleDateString('pt-BR'))+'</span>':'')+'</div><div class="cardbody">'
+ +'<div class="plan-chips">'+chips(tem,'on')+chips(falta,'off')+'</div>'
+ +'<p class="note">SDR: '+E(vagaTxt('SDR'))+' · Closer: '+E(vagaTxt('CLOSER'))+'. Os módulos apagados não fazem parte do seu plano; para incluir, fale com a Mioli.</p>'
+ +(times?'<form id="planoEquipeForm" class="plan-team-form"><h3>O que a sua equipe vê</h3><p class="note">Escolha, dentro do seu plano, o que liberar para SDR e Closer. Leads, tarefas e o painel deles vêm sempre.</p>'+times+'<div class="formfooter"><button class="btn primary sm" type="submit">Salvar</button></div></form>':'')
+ +'</div></div>';
 }
 export function teamView(){
  if(roleIdentity()!=='GESTAO')return C.title('Equipe','Apenas Gestão pode gerenciar colaboradores.');
@@ -118,7 +157,7 @@ export function rolesOverlay(){
   +'<p class="note">Esta senha não aparece de novo. Se perder, use "Nova senha" na lista de usuários.</p></div></div></div>';
  let fields='',title='';
  if(modal.type==='new'){title='Novo usuário';const ops=items('clientOperations').filter(o=>o.owner_id===C.state.user.id).map(o=>[o.id,o.name]);
- fields=C.inp('display_name','Nome','','text',true,true)+C.inp('member_email','Usuário ou e-mail','','text',true,true)+C.sel('role','Tipo de usuário',[['SDR','SDR — prospecção e agendamento'],['CLOSER','Closer — fechamento'],['CLIENTE','Cliente — painel de números da operação'],['IA','Escritório IA — login das IAs do escritório']],'SDR',true)
+ fields=C.inp('display_name','Nome','','text',true,true)+C.inp('member_email','Usuário ou e-mail','','text',true,true)+C.sel('role','Tipo de usuário',[['SDR','SDR — prospecção e agendamento'],['CLOSER','Closer — fechamento'],['CLIENTE','Cliente — painel de números da operação'],['IA','Escritório IA — login das IAs do escritório']].filter(o=>tiposLiberados().includes(o[0])),'SDR',true)
  +C.sel('operation_id','Operação (obrigatória para Cliente)',ops,'',true)
  +'<p class="note" style="grid-column:1/-1;margin:0">'+(ops.length?'':'Para criar um usuário Cliente, cadastre antes a operação em Operações dos Clientes. ')+'SDR, Closer e Escritório IA ignoram a operação.</p>'}
  else{
@@ -130,7 +169,17 @@ export function rolesOverlay(){
  }
  return '<div class="featureoverlay"><div class="featuremodal"><div class="featureheader"><h2>'+E(title)+'</h2><button class="btn neutral sm" data-role="close">Fechar</button></div><div class="featurebody"><form id="rolesForm" class="featureform"><div class="formgrid">'+fields+'</div><div class="formfooter"><button type="button" class="btn neutral" data-role="close">Cancelar</button><button class="btn primary" type="submit">Salvar</button></div></form></div></div></div>';
 }
+async function salvarEquipe(f){
+ const btn=f.querySelector('[type=submit]');btn.disabled=true;
+ try{
+  const fd=new FormData(f),l=licencaConta()||{};
+  const lista=(campo,papel)=>MODULOS.some(m=>(l.modulos||[]).includes(m.id)&&m.equipe.includes(papel))?fd.getAll(campo):null;
+  const r=await C.db.from('jadem_conta_config').upsert({owner_id:C.state.user.id,modulos_sdr:lista('sdr','SDR'),modulos_closer:lista('closer','CLOSER'),updated_at:new Date().toISOString()});
+  if(r.error)throw r.error;await C.load();C.toast('Pronto: a equipe passa a ver só o que você liberou quando atualizar a página.');
+ }catch(err){C.toast(err.message||'Não foi possível salvar.')}finally{btn.disabled=false}
+}
 async function submitted(e){
+ if(e.target.id==='planoEquipeForm'){e.preventDefault();e.stopPropagation();salvarEquipe(e.target);return}
  if(e.target.id!=='rolesForm')return;e.preventDefault();e.stopPropagation();
  const btn=e.target.querySelector('[type=submit]');btn.disabled=true;
  try{
@@ -141,6 +190,8 @@ async function submitted(e){
   if(!items('roster').some(x=>x.owner_id===uid&&val(x.member_email)===me())){const x=await C.db.from('jadem_team_roster').insert({owner_id:uid,member_email:me(),display_name:'Gestor principal',role:'GESTAO'});if(x.error&&x.error.code!=='23505')throw x.error}
   if(!ROLE_LABEL[v.role]||v.role==='GESTAO')throw Error('Escolha o tipo de usuário.');
   if(v.role==='CLIENTE'&&!v.operation_id)throw Error('Escolha a operação do cliente.');
+  if(!tiposLiberados().includes(v.role))throw Error('O plano desta conta não inclui esse tipo de usuário.');
+  {const lim=vagas(v.role);if(lim!=null&&ativosDo(v.role)>=lim)throw Error('Limite do plano: '+lim+' '+ROLE_LABEL[v.role]+' ativo(s). Desative alguém ou fale com a Mioli para liberar mais.')}
   if(items('roster').some(x=>x.owner_id===uid&&val(x.member_email)===mail))throw Error('Este usuário (ou e-mail) já está na equipe. Desative e ative pela lista, se precisar.');
   conta=await contas('criar',mail,v.display_name.trim());
   const x=await C.db.from('jadem_team_roster').insert({owner_id:uid,member_email:mail,display_name:v.display_name.trim(),role:v.role,operation_id:v.role==='CLIENTE'?v.operation_id:null});if(x.error)throw x.error;
